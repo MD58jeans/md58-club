@@ -180,6 +180,11 @@ function crearApp({ pool, env = process.env, correo = crearCorreo(env), push = c
     json(res, { error: 'no existe' }, 404);
   }
 
+  // Fecha fija SOLO para pruebas automáticas (en producción no se define y se usa la fecha de Argentina).
+  const HOY_PRUEBA = /^\d{4}-\d{2}-\d{2}$/.test(env.CLUB_HOY_PRUEBA || '') ? env.CLUB_HOY_PRUEBA : null;
+  const NOMBRE_ZNUBE = Object.fromEntries(Object.values(CAJAS).map(l => [l.znube, l.nombre]));
+  const nombrarLocal = r => { if (r.beneficio && r.beneficio.usado_local) r.beneficio.usado_local = NOMBRE_ZNUBE[r.beneficio.usado_local] || r.beneficio.usado_local; return r; };
+
   async function rutaCaja(req, res, url) {
     if (!cajaActiva) { cabeceras(res); res.writeHead(404); res.end('No existe'); return; }
     const local = usuarioBasic(req.headers.authorization, CLAVES_CAJA);   // usuario = código del local (ej. las_vegas)
@@ -191,9 +196,9 @@ function crearApp({ pool, env = process.env, correo = crearCorreo(env), push = c
     if (req.method === 'POST' && p === '/caja/api/buscar') {
       const b = await leerJson(req);
       if (b.qr) { const d = tok.verificar(SECRET, String(b.qr).replace(/^MD58C:/, '')); if (!d || d.t !== 'c') return json(res, { socio: false });
-        const cl = await club.porId(pool, d.id); return json(res, cl && cl.fecha_alta ? { socio: true, dni: cl.dni, nombre: `${cl.nombre} ${String(cl.apellido || '').slice(0, 1)}.` } : { socio: false }); }
+        return json(res, nombrarLocal(await club.cajaBuscar(pool, null, { id: d.id, hoy: HOY_PRUEBA }))); }
       const dni = validar.dni(b.dni); if (!dni) return json(res, { error: 'DNI inválido' }, 422);
-      return json(res, await club.cajaBuscar(pool, dni));
+      return json(res, nombrarLocal(await club.cajaBuscar(pool, dni, { hoy: HOY_PRUEBA })));
     }
     if (req.method === 'POST' && p === '/caja/api/compra') {
       const b = await leerJson(req); const dni = validar.dni(b.dni); const comp = b.comprobante ? validar.texto(b.comprobante, 40) : null;
@@ -201,6 +206,12 @@ function crearApp({ pool, env = process.env, correo = crearCorreo(env), push = c
       if (!dni) return json(res, { error: 'Revisá el DNI (7 u 8 números)' }, 422);
       if (!/^\d{2}$/.test(fin)) return json(res, { error: 'Poné los últimos 2 números de la factura' }, 422);
       const vend = b.vendedor && (VENDEDORES[local] || []).includes(b.vendedor) ? b.vendedor : null;
+      if (b.usar_beneficio === true) {   // el cliente usa su 15% de bienvenida en esta factura
+        const r = await club.cajaCanjear(pool, { dni, local: CAJAS[local].znube, vendedor: vend, fin, quien: 'caja:' + local, hoy: HOY_PRUEBA });
+        if (r.beneficio && r.beneficio.estado === 'usado') { nombrarLocal(r);
+          r.error = `Ya usó su 15% el ${r.beneficio.usado_dia}${r.beneficio.usado_local ? ' en ' + r.beneficio.usado_local : ''}. No se puede usar dos veces.`; }
+        return json(res, r, r.ok ? 200 : 409);
+      }
       const r = await club.cajaCompra(pool, { dni, local: CAJAS[local].znube, vendedor: vend, comprobante: comp, fin, quien: 'caja:' + local });
       return json(res, r, r.ok ? 200 : 409);
     }
@@ -218,7 +229,7 @@ function crearApp({ pool, env = process.env, correo = crearCorreo(env), push = c
       const r = await club.resumen(pool);
       const porHora = (await pool.query(`SELECT local_alta AS local, to_char(fecha_alta AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD HH24') AS hora, count(*)::int AS n
         FROM clientes WHERE fecha_alta IS NOT NULL AND fecha_alta > now() - interval '7 days' GROUP BY 1, 2 ORDER BY 2`)).rows;
-      return json(res, { totales: r.totales, porLocal: r.porLocal, porDia: r.porDia, porHora });
+      return json(res, { totales: r.totales, porLocal: r.porLocal, porDia: r.porDia, porHora, canjesPorLocal: r.canjesPorLocal });
     }
     if (req.method === 'GET' && url.pathname === '/agente/api/compras-caja') {
       const desde = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get('desde') || '') ? url.searchParams.get('desde') : new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);

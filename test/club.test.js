@@ -184,7 +184,8 @@ test('caja (plan B): clave por local, busca mostrando lo mínimo y guarda el com
   const C = { Authorization: auth('las_vegas', 'caja-clave-1'), 'X-Caja': '1' };
   assert.equal((await pedir('POST', '/caja/api/buscar', { headers: { Authorization: C.Authorization }, cuerpo: { dni: d.dni } })).status, 403);
   const b = await pedir('POST', '/caja/api/buscar', { headers: C, cuerpo: { dni: d.dni } });
-  assert.deepEqual(b.j, { socio: true, nombre: 'Ana P.' });
+  assert.equal(b.j.socio, true); assert.equal(b.j.nombre, 'Ana P.'); assert.equal(b.j.beneficio.porcentaje, 15);
+  assert.ok(!('dni' in b.j) && !('apellido' in b.j));   // lo mínimo
   assert.deepEqual((await pedir('POST', '/caja/api/buscar', { headers: C, cuerpo: { dni: '99999999' } })).j, { socio: false });
   const qr = (await pedir('GET', '/api/socio/tarjeta', { headers: { Authorization: 'Bearer ' + s.j.token } })).j.qr;
   assert.equal((await pedir('POST', '/caja/api/buscar', { headers: C, cuerpo: { qr } })).j.dni, d.dni);
@@ -322,4 +323,47 @@ test('agente: lectura de cargas de caja solo con su clave', async () => {
   assert.equal(r.status, 200); assert.ok(r.j.filas.some(f => f.fin_factura === '68'));
   const t = await pedir('GET', '/agente/api/resumen', { headers: { Authorization: 'Bearer ' + res.claveAgente } });
   assert.equal(t.status, 200); assert.ok(t.j.totales && Array.isArray(t.j.porHora)); assert.ok(!JSON.stringify(t.j).includes('@'));
+});
+
+test('caja: 15% de bienvenida solo del 2 al 31/1, un solo uso, y deja cargado el DNI de la compra', async () => {
+  const mk = async hoy => { const s2 = crearApp({ pool, env: { ...env, CLUB_HOY_PRUEBA: hoy } }); await new Promise(r => s2.listen(0, '127.0.0.1', r)); return s2; };
+  const C = { Authorization: auth('las_vegas', 'caja-clave-1'), 'X-Caja': '1', 'Content-Type': 'application/json' };
+  const p = async (s2, ruta, cuerpo) => { const r = await fetch(`http://127.0.0.1:${s2.address().port}${ruta}`, { method: 'POST', headers: C, body: JSON.stringify(cuerpo) }); return { status: r.status, j: await r.json() }; };
+  const d = socio(); await registrar(d);
+  // diciembre: todavía no
+  const dic = await mk('2026-12-30');
+  assert.equal((await p(dic, '/caja/api/buscar', { dni: d.dni })).j.beneficio.estado, 'todavia_no');
+  const r0 = await p(dic, '/caja/api/compra', { dni: d.dni, fin: '11', usar_beneficio: true });
+  assert.equal(r0.status, 409); assert.match(r0.j.error, /desde el 2 de enero/);
+  dic.close();
+  // enero: disponible, se usa una vez
+  const ene = await mk('2027-01-02');
+  assert.equal((await p(ene, '/caja/api/buscar', { dni: d.dni })).j.beneficio.estado, 'disponible');
+  const r1 = await p(ene, '/caja/api/compra', { dni: d.dni, fin: '22', usar_beneficio: true });
+  assert.equal(r1.status, 200, JSON.stringify(r1.j)); assert.equal(r1.j.canjeado, true); assert.equal(r1.j.porcentaje, 15);
+  const bb = (await pool.query("SELECT b.estado, b.canje_local, b.canje_comprobante, b.canje_validado_por FROM beneficios b JOIN clientes c ON c.id=b.cliente_id WHERE c.dni=$1", [d.dni])).rows[0];
+  assert.deepEqual(bb, { estado: 'canjeado', canje_local: 'LV', canje_comprobante: '22', canje_validado_por: 'caja:las_vegas' });
+  assert.equal((await pool.query("SELECT count(*)::int n FROM compras_caja WHERE dni=$1 AND fin_factura='22'", [d.dni])).rows[0].n, 1);   // el DNI quedó con la venta
+  const r2 = await p(ene, '/caja/api/compra', { dni: d.dni, fin: '33', usar_beneficio: true });
+  assert.equal(r2.status, 409); assert.match(r2.j.error, /Ya usó su 15%.*Las Vegas.*dos veces/);
+  const bus = (await p(ene, '/caja/api/buscar', { dni: d.dni })).j.beneficio;
+  assert.equal(bus.estado, 'usado'); assert.match(bus.usado_local, /^Las Vegas/);
+  // una compra común del mismo socio sigue funcionando
+  assert.equal((await p(ene, '/caja/api/compra', { dni: d.dni, fin: '44' })).status, 200);
+  // no socio: no tiene 15%
+  const r3 = await p(ene, '/caja/api/compra', { dni: '31999888', fin: '55', usar_beneficio: true });
+  assert.equal(r3.status, 409); assert.match(r3.j.error, /No es socio/);
+  // dos cajas al mismo tiempo: solo una lo puede usar
+  const d2 = socio(); await registrar(d2);
+  const dos = await Promise.all([p(ene, '/caja/api/compra', { dni: d2.dni, fin: '66', usar_beneficio: true }), p(ene, '/caja/api/compra', { dni: d2.dni, fin: '67', usar_beneficio: true })]);
+  assert.deepEqual(dos.map(x => x.status).sort(), [200, 409]);
+  ene.close();
+  // febrero: vencido
+  const feb = await mk('2027-02-01'); const d3 = socio(); await registrar(d3);
+  assert.equal((await p(feb, '/caja/api/buscar', { dni: d3.dni })).j.beneficio.estado, 'vencido');
+  assert.equal((await p(feb, '/caja/api/compra', { dni: d3.dni, fin: '77', usar_beneficio: true })).status, 409);
+  feb.close();
+  // el panel y el agente ven cuántos se usaron (solo totales)
+  const res = await pedir('GET', '/panel/api/resumen', { headers: { Authorization: auth('Braian', 'clave-larga-1') } });
+  assert.equal(res.j.totales.bienvenidas_usadas, 2);
 });

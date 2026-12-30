@@ -11,6 +11,11 @@
     <video id="video" playsinline muted hidden></video>
     <label>DNI del cliente<input name="dni" inputmode="numeric" pattern="[0-9.]*" maxlength="10" autocomplete="off" required autofocus class="dni-grande"></label>
     <p id="socio" class="chico"></p>
+    <div id="benef" class="beneficio-caja" hidden>
+      <p id="benef-txt"></p>
+      <label class="check" id="benef-l" hidden><input type="checkbox" name="usar"> <b>Usó el 15% del Club en esta factura</b></label>
+      <p class="chico" id="benef-cond" hidden>Solo en productos de línea (no en liquidación ni en prendas con otra promo). Un solo uso por socio.</p>
+    </div>
     <label>Últimos 2 números de la factura<input name="fin" inputmode="numeric" pattern="[0-9]{2}" maxlength="2" autocomplete="off" required class="dni-grande" placeholder="__"></label>
     <p class="chico">Ej.: si la factura termina en …<b>91</b>, poné <b>91</b> (los 2 últimos de <b>esa</b> factura). En la <b>manual</b>: los últimos 2 del número que figura <b>en la computadora</b>, no el de la hoja.</p>
     <label id="l-vend" hidden>Vendedor<select name="vendedor"><option value="">—</option></select></label>

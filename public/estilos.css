@@ -74,3 +74,9 @@ details summary { cursor: pointer; margin: 4px 0; }
 .paso-check { display: block; width: 100%; text-align: left; font: inherit; padding: 10px 12px; margin-top: 6px; border-radius: 10px; border: 1px solid var(--borde); background: var(--blanco); color: var(--negro); }
 button.paso-check { border: 2px solid var(--negro); font-weight: 700; cursor: pointer; }
 .paso-check.hecho { color: var(--ok); border-color: #cfe5d6; background: #f3faf5; }
+/* Caja: aviso del 15% de bienvenida */
+.beneficio-caja { border: 2px solid var(--ok); border-radius: 12px; padding: 10px 12px; display: grid; gap: 8px; }
+.beneficio-caja p { margin: 0; }
+.beneficio-caja #benef-txt { font-weight: 700; }
+.beneficio-caja[data-estado="usado"], .beneficio-caja[data-estado="vencido"] { border-color: var(--error); }
+.beneficio-caja[data-estado="todavia_no"] { border-style: dashed; }
