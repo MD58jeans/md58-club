@@ -8,6 +8,7 @@ const tok = require('./lib/token');
 const club = require('./lib/club');
 const { crearCorreo } = require('./lib/correo');
 const { crearPush } = require('./lib/push');
+const { crearAvisos } = require('./lib/avisos');
 const { cabeceras, json, leerJson, leerTexto, usuarioBasic, pedirClave, limitador, ipDe } = require('./lib/http');
 
 const LOCALES = require('./locales.json').locales;
@@ -238,8 +239,22 @@ function crearApp({ pool, env = process.env, correo = crearCorreo(env), push = c
       await club.auditar(pool, 'agente_lectura_caja', null, 'agente-crm', { desde, filas: r.rowCount });
       return json(res, { desde, filas: r.rows });
     }
+    // Aviso "tu 15% ya está activo" (aprobado por Braian el 02/01/2027). Solo este aviso, con su texto fijo; no sirve para mandar otra cosa.
+    if (url.pathname === '/agente/api/aviso-15') {
+      if (req.method === 'GET') return json(res, await avisos.resumen());
+      if (req.method === 'POST') {
+        const b = await leerJson(req);
+        if (b.accion === 'prueba') { const para = String(b.para || 'gerencia@md58jeans.com.ar').toLowerCase();
+          if (!/^[a-z0-9._%+-]+@md58jeans\.com\.ar$/.test(para)) return json(res, { error: 'la prueba solo va a casillas @md58jeans.com.ar' }, 422);
+          return json(res, await avisos.prueba(para)); }
+        if (b.accion === 'lanzar') { await club.auditar(pool, 'aviso_lanzado', null, 'agente-crm', { desde: b.desde || null }); return json(res, avisos.lanzar({ desde: b.desde || null, pausaMs: Number(env.AVISO_PAUSA_MS || 600) })); }
+        if (b.accion === 'cancelar') return json(res, { ok: avisos.cancelar() });
+      }
+    }
     json(res, { error: 'no existe' }, 404);
   }
+  const avisos = crearAvisos({ pool, correo, push, linkTarjeta: cl => (cl ? `${BASE}/t/${sesion(cl)}` : `${BASE}/tarjeta`),
+    auditar: (t, id, q, d) => club.auditar(pool, t, id, q, d) });
 
   return http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');

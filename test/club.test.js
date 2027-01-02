@@ -242,9 +242,9 @@ test('email por Resend: manda bien, y si falla no rompe; sin clave queda en cons
   assert.equal(llamadas[0].url, 'https://api.resend.com/emails');
   const cuerpo = JSON.parse(llamadas[0].o.body); assert.equal(cuerpo.from, 'MD58 Club <club@md58club.com>'); assert.deepEqual(cuerpo.to, ['a@b.com']);
   const mal = crearCorreo({ EMAIL_PROVEEDOR: 'resend', RESEND_API_KEY: 'k' }, async () => ({ ok: false, status: 403, text: async () => 'dominio sin verificar' }));
-  assert.deepEqual(await mal.enviar({ para: 'a@b.com', asunto: 'x', texto: 'y' }), { ok: false });
+  assert.deepEqual(await mal.enviar({ para: 'a@b.com', asunto: 'x', texto: 'y' }), { ok: false, status: 403, error: 'dominio sin verificar' });
   const caido = crearCorreo({ EMAIL_PROVEEDOR: 'resend', RESEND_API_KEY: 'k' }, async () => { throw new Error('sin red'); });
-  assert.deepEqual(await caido.enviar({ para: 'a@b.com', asunto: 'x', texto: 'y' }), { ok: false });
+  assert.deepEqual(await caido.enviar({ para: 'a@b.com', asunto: 'x', texto: 'y' }), { ok: false, error: 'sin red' });
   assert.equal(crearCorreo({ EMAIL_PROVEEDOR: 'resend' }).proveedor, 'consola');
 });
 
@@ -366,4 +366,33 @@ test('caja: 15% de bienvenida solo del 2 al 31/1, un solo uso, y deja cargado el
   // el panel y el agente ven cuántos se usaron (solo totales)
   const res = await pedir('GET', '/panel/api/resumen', { headers: { Authorization: auth('Braian', 'clave-larga-1') } });
   assert.equal(res.j.totales.bienvenidas_usadas, 2);
+});
+
+test('aviso del 15%: mail a los socios con el 15% sin usar, una sola vez, y se reanuda si el proveedor frena', async () => {
+  const claveAg = require('crypto').createHmac('sha256', SECRET).update('agente-crm').digest('hex').slice(0, 32);
+  const A = { Authorization: 'Bearer ' + claveAg, 'Content-Type': 'application/json' };
+  const mails = []; let frenarDespues = 2;
+  const correoFalso = { proveedor: 'prueba', async enviar(m) { if (frenarDespues-- <= 0) return { ok: false, status: 429, error: 'daily_quota_exceeded' }; mails.push(m); return { ok: true }; } };
+  const s2 = crearApp({ pool, env: { ...env, AVISO_PAUSA_MS: '0' }, correo: correoFalso }); await new Promise(r => s2.listen(0, '127.0.0.1', r));
+  const b2 = `http://127.0.0.1:${s2.address().port}`;
+  const q = async (m, cuerpo) => { const r = await fetch(b2 + '/agente/api/aviso-15', { method: m, headers: A, body: cuerpo ? JSON.stringify(cuerpo) : undefined }); return { status: r.status, j: await r.json() }; };
+  const esperarFin = async () => { for (let i = 0; i < 100; i++) { const r = (await q('GET')).j; if (!r.proceso.corriendo && r.proceso.fin) return r; await new Promise(x => setTimeout(x, 50)); } throw new Error('no terminó'); };
+  assert.equal((await fetch(b2 + '/agente/api/aviso-15')).status, 401);
+  assert.equal((await q('POST', { accion: 'prueba', para: 'alguien@gmail.com' })).status, 422);   // la prueba solo a MD58
+  const antes = (await q('GET')).j; assert.ok(antes.faltan_email >= 3, JSON.stringify(antes));
+  assert.equal((await q('POST', { accion: 'lanzar' })).j.ok, true);
+  const r1 = await esperarFin();
+  assert.equal(mails.length, 2); assert.ok(r1.proceso.frenado); assert.equal(r1.faltan_email, antes.faltan_email - 2);
+  assert.match(mails[0].texto, /15% OFF en una compra/); assert.match(mails[0].texto, /\/t\/[\w.-]+/);   // link personal a la tarjeta
+  frenarDespues = 1e9; s2.close();
+  const s3 = crearApp({ pool, env: { ...env, AVISO_PAUSA_MS: '0' }, correo: correoFalso }); await new Promise(r => s3.listen(0, '127.0.0.1', r));
+  const b3 = `http://127.0.0.1:${s3.address().port}`;
+  await fetch(b3 + '/agente/api/aviso-15', { method: 'POST', headers: A, body: JSON.stringify({ accion: 'lanzar' }) });
+  let r2; for (let i = 0; i < 100; i++) { r2 = await (await fetch(b3 + '/agente/api/aviso-15', { headers: A })).json(); if (!r2.proceso.corriendo && r2.proceso.fin) break; await new Promise(x => setTimeout(x, 50)); }
+  assert.equal(r2.faltan_email, 0); assert.equal(mails.length, antes.faltan_email);
+  assert.equal(new Set(mails.map(m => m.para)).size, mails.length);   // nadie recibió dos
+  // quien ya usó el 15% no recibe el aviso
+  const usados = (await pool.query("SELECT c.email FROM clientes c JOIN beneficios b ON b.cliente_id=c.id WHERE b.estado='canjeado'")).rows.map(r => r.email);
+  assert.ok(usados.length > 0 && usados.every(e => !mails.some(m => m.para === e)));
+  s3.close();
 });
